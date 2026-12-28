@@ -3675,7 +3675,7 @@
         return;
       }
       const rows = tenders.map(t => `<tr style="border-bottom:.5px solid var(--bd);${tenderDueInfo(t).state === 'overdue' ? 'background:#FFEBEE' : ''}">
-        <td style="padding:10px;font-weight:800">${escapeHtml(t.tenderNo || '')}<div style="font-size:10px;color:var(--t2);font-weight:500">${escapeHtml(t.issuedBy || '')}</div></td>
+        <td style="padding:10px;font-weight:800">${escapeHtml(t.issuedBy || '')}<div style="font-size:10px;color:var(--t2);font-weight:500">${escapeHtml(t.tenderNo || '')}</div></td>
         <td style="padding:10px">${tenderMoney(t.estimatedCost)}</td>
         <td style="padding:10px">${escapeHtml(t.emdRequired || 'No')}${t.emdRequired === 'Yes' ? `<div style="font-size:10px;color:var(--t2)">${tenderMoney(t.emdAmount)}</div>` : ''}</td>
         <td style="padding:10px">${formatDate(t.dueDate)}</td>
@@ -3684,7 +3684,7 @@
         <td style="padding:10px;max-width:260px;font-size:11px;color:var(--t2)">${escapeHtml(t.remarks || '') || '—'}</td>
         <td style="padding:8px;white-space:nowrap"><button class="btn sm" onclick="editTender('${t.id}')"><i class="ti ti-edit"></i> Edit</button> <button class="btn sm danger" onclick="deleteTender('${t.id}')"><i class="ti ti-trash"></i></button></td>
       </tr>`).join('');
-      container.innerHTML = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1080px"><thead><tr style="background:var(--bg)"><th style="text-align:left;padding:10px">Tender / Issued By</th><th style="text-align:left;padding:10px">Estimated Cost</th><th style="text-align:left;padding:10px">EMD</th><th style="text-align:left;padding:10px">Due Date</th><th style="text-align:left;padding:10px">Status</th><th style="text-align:left;padding:10px">Owner</th><th style="text-align:left;padding:10px">Remarks</th><th style="text-align:left;padding:10px">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      container.innerHTML = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1080px"><thead><tr style="background:var(--bg)"><th style="text-align:left;padding:10px">Issued By / Tender</th><th style="text-align:left;padding:10px">Estimated Cost</th><th style="text-align:left;padding:10px">EMD</th><th style="text-align:left;padding:10px">Due Date</th><th style="text-align:left;padding:10px">Status</th><th style="text-align:left;padding:10px">Owner</th><th style="text-align:left;padding:10px">Remarks</th><th style="text-align:left;padding:10px">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
 
     function editTender(id) {
