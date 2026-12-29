@@ -1147,6 +1147,7 @@
           <span>Tender Monitoring</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn primary" onclick="openTenderForm()"><i class="ti ti-plus"></i> Add New Tender</button>
+            <button class="btn" onclick="syncAllTendersToDeals()" title="Create / refresh the linked Deal and Contact for every tender"><i class="ti ti-arrows-exchange"></i> Sync all to Deals</button>
             <button class="btn" onclick="renderTenders()"><i class="ti ti-refresh"></i> Refresh</button>
           </div>
         </div>
@@ -1165,10 +1166,16 @@
         <div class="form-row">
           <div class="form-group"><label>EMD Required *</label><select id="tenderEmdRequired" onchange="toggleTenderEmdAmount()"><option value="No">No</option><option value="Yes">Yes</option></select></div>
           <div class="form-group" id="tenderEmdAmountGroup" style="display:none"><label>EMD Amount (₹)</label><input id="tenderEmdAmount" type="number" min="0" step="1" placeholder="Required EMD amount"></div>
-          <div class="form-group"><label>Status</label><select id="tenderStatus"><option>Open</option><option>Under Preparation</option><option>Submitted</option><option>Cancelled</option></select></div>
-          <div class="form-group"><label>Submission Owner</label><input id="tenderOwner" type="text" placeholder="Responsible person / team"></div>
+          <div class="form-group"><label>Status</label><select id="tenderStatus"><option>Open</option><option>Under Preparation</option><option>Submitted</option><option>Won</option><option>Lost</option><option>Cancelled</option></select></div>
+          <div class="form-group"><label>Submission Owner *</label><select id="tenderOwner"></select></div>
         </div>
-        <div class="form-group"><label>Remarks / Checklist</label><textarea id="tenderRemarks" placeholder="Portal, document list, submission notes, follow-up points"></textarea></div>
+        <div class="form-row">
+          <div class="form-group"><label>Contact Name *</label><input id="tenderContactName" type="text" placeholder="Contact person at the issuing authority"></div>
+          <div class="form-group"><label>Contact Email</label><input id="tenderContactEmail" type="email" placeholder="name@company.com"></div>
+          <div class="form-group"><label>Contact Phone</label><input id="tenderContactPhone" type="text" inputmode="numeric" maxlength="15" placeholder="Digits only" oninput="this.value=this.value.replace(/\D/g,'')"></div>
+        </div>
+        <div style="font-size:10.5px;color:var(--t2);margin:-6px 0 12px">Saving creates / updates the linked Deal (TND series) and adds the contact to Contacts under the Issued By company.</div>
+        <div class="form-group"><label>Notes (copied to the linked Deal's Notes)</label><textarea id="tenderRemarks" placeholder="Portal, document list, submission notes, follow-up points"></textarea></div>
         <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
           <button class="btn" onclick="resetTenderForm()">Reset</button>
           <button class="btn" onclick="closeTenderForm()">Cancel</button>
@@ -1180,6 +1187,18 @@
   </div>
   
   <!-- MODALS -->
+
+  <!-- Extend Tender Submission Date -->
+  <div id="tenderExtendModal" class="modal">
+    <div class="modal-content" style="max-width:440px">
+      <div class="modal-header"><span>Extend Submission Date</span><button class="modal-close" onclick="closeModal('tenderExtendModal')">✕</button></div>
+      <input type="hidden" id="tenderExtendId">
+      <div id="tenderExtendSummary" class="alert" style="margin-bottom:12px"></div>
+      <div class="form-group"><label>New Due Date *</label><input id="tenderExtendDate" type="date"></div>
+      <div class="form-group"><label>Reason (optional)</label><input id="tenderExtendReason" type="text" placeholder="e.g. Corrigendum issued by authority"></div>
+      <div class="modal-footer"><button class="btn" onclick="closeModal('tenderExtendModal')">Cancel</button><button class="btn primary" onclick="confirmTenderExtend()">Save New Date</button></div>
+    </div>
+  </div>
 
   <!-- Convert Qualified Lead to CRM Deal -->
   <div id="leadConversionModal" class="modal">
@@ -1261,6 +1280,7 @@
         <button class="modal-close" onclick="closeModal('addDealModal')">✕</button>
       </div>
       <input type="hidden" id="dealEditId">
+      <div id="dealTenderLockBanner" class="alert" style="display:none;margin-bottom:12px"></div>
       <div class="form-group" id="dealOwnerGroup" style="display:none">
         <label>Deal Owner / Salesperson</label>
         <select id="dealOwner"></select>
@@ -1635,6 +1655,16 @@
     const PAYMS_SETTINGS_COL = 'dqap_payms_settings';
     const PAYMS_REQUESTS_COL = 'dqap_payms_requests';
     const CRM_TENDERS = 'dqap_crm_tenders';
+    // Tender Management is the master record for tender-sourced deals. A tender's
+    // Status drives the linked Deal's Stage (edit this map to change the rule).
+    const TENDER_STATUS_TO_DEAL_STAGE = {
+      'Open': 'Tender Submission',
+      'Under Preparation': 'Tender Submission',
+      'Submitted': 'Bid Submission',
+      'Won': 'Order',
+      'Lost': 'Lost',
+      'Cancelled': 'Lost'
+    };
     // Shared with the DORBIT Wiki app (same Firebase project) so a PMO kickoff
     // task created here shows up immediately in Keshav's Wiki task list/modal.
     const TASK_COL = 'dqap_tasks';
@@ -3562,7 +3592,7 @@
     }
 
     function resetTenderForm() {
-      ['tenderEditId','tenderNo','tenderEstimatedCost','tenderIssuedBy','tenderDueDate','tenderEmdAmount','tenderOwner','tenderRemarks'].forEach(id => {
+      ['tenderEditId','tenderNo','tenderEstimatedCost','tenderIssuedBy','tenderDueDate','tenderEmdAmount','tenderRemarks','tenderContactName','tenderContactEmail','tenderContactPhone'].forEach(id => {
         const field = document.getElementById(id);
         if (field) field.value = '';
       });
@@ -3572,13 +3602,50 @@
       if (emdRequired) emdRequired.value = 'No';
       if (status) status.value = 'Open';
       if (title) title.textContent = 'Add Tender';
+      populateTenderOwners('');
       toggleTenderEmdAmount();
+    }
+
+    // Sales / admin users plus the tender reviewers can own a tender submission.
+    function populateTenderOwners(selectedUsername = '') {
+      const select = document.getElementById('tenderOwner');
+      if (!select) return;
+      const wanted = String(selectedUsername || '').toLowerCase();
+      const owners = wikiUsers.filter(user => ['sales','admin'].includes(String(user.role || '').toLowerCase())
+        || LEAD_REVIEWERS.includes(String(user.username || '').toLowerCase())
+        || String(user.username || '').toLowerCase() === wanted);
+      select.innerHTML = '<option value="">-- Select Owner --</option>' + owners
+        .map(user => `<option value="${escapeHtml(user.username)}">${escapeHtml(user.fullName)} (${escapeHtml(user.username)})</option>`).join('');
+      select.value = wanted && owners.some(user => String(user.username).toLowerCase() === wanted)
+        ? owners.find(user => String(user.username).toLowerCase() === wanted).username : '';
+    }
+
+    // Tenders saved before the owner became a dropdown hold free text ("CHETAN CHAWLA").
+    function resolveTenderOwner(tender) {
+      const direct = String(tender.ownerUsername || '').trim().toLowerCase();
+      if (direct && wikiUsers.some(user => user.username.toLowerCase() === direct)) return direct;
+      const text = String(tender.owner || '').trim().toLowerCase();
+      if (!text) return '';
+      const match = wikiUsers.find(user => {
+        const username = user.username.toLowerCase();
+        const fullName = user.fullName.toLowerCase();
+        return username === text || fullName === text || fullName.split(/\s+/)[0] === text || text.split(/\s+/)[0] === username;
+      });
+      return match ? match.username.toLowerCase() : '';
     }
 
     function openTenderForm(tender = null) {
       const card = document.getElementById('tenderFormCard');
       if (!card) return;
       if (!tender) resetTenderForm();
+      let list = document.getElementById('tenderCompanyList');
+      if (!list) {
+        list = document.createElement('datalist');
+        list.id = 'tenderCompanyList';
+        card.appendChild(list);
+        document.getElementById('tenderIssuedBy')?.setAttribute('list', 'tenderCompanyList');
+      }
+      list.innerHTML = uniqueCompanyNames().map(name => `<option value="${escapeHtml(name)}"></option>`).join('');
       card.style.display = 'block';
       card.scrollIntoView({ behavior: 'smooth', block: 'start' });
       setTimeout(() => document.getElementById('tenderNo')?.focus(), 150);
@@ -3591,34 +3658,37 @@
     }
 
     function tenderIsOpen(tender) {
-      return !['Submitted','Cancelled'].includes(String(tender.status || 'Open'));
+      return !['Submitted','Won','Lost','Cancelled'].includes(String(tender.status || 'Open'));
     }
 
+    // band drives the timeline badge colour:
+    //   green  = more than 10 days left      blue = 4-10 days left
+    //   orange = 3 days or less (incl. today) red  = past due      grey = closed
     function tenderDueInfo(tender) {
       const dueKey = dateKey(tender.dueDate);
-      if (!dueKey) return { dueKey: '', daysLeft: null, state: 'nodate', label: 'No due date' };
+      if (!dueKey) return { dueKey: '', daysLeft: null, state: 'nodate', band: 'grey', label: 'No due date' };
       const today = new Date(dateKey(new Date()) + 'T00:00:00');
       const due = new Date(dueKey + 'T00:00:00');
       const daysLeft = Math.round((due - today) / 86400000);
-      if (!tenderIsOpen(tender)) return { dueKey, daysLeft, state: 'closed', label: String(tender.status || 'Closed') };
-      if (daysLeft < 0) return { dueKey, daysLeft, state: 'overdue', label: `${Math.abs(daysLeft)} day(s) overdue` };
-      if (daysLeft === 0) return { dueKey, daysLeft, state: 'today', label: 'Due today' };
-      if (daysLeft <= 7) return { dueKey, daysLeft, state: 'soon', label: `${daysLeft} day(s) left` };
-      return { dueKey, daysLeft, state: 'open', label: `${daysLeft} day(s) left` };
+      if (!tenderIsOpen(tender)) return { dueKey, daysLeft, state: 'closed', band: 'grey', label: String(tender.status || 'Closed') };
+      if (daysLeft < 0) return { dueKey, daysLeft, state: 'overdue', band: 'red', label: `${Math.abs(daysLeft)} day(s) overdue` };
+      if (daysLeft === 0) return { dueKey, daysLeft, state: 'today', band: 'orange', label: 'Due today' };
+      const band = daysLeft <= 3 ? 'orange' : daysLeft <= 10 ? 'blue' : 'green';
+      return { dueKey, daysLeft, state: daysLeft <= 7 ? 'soon' : 'open', band, label: `${daysLeft} day(s) left` };
     }
 
     function tenderStatusBadge(tender) {
       const info = tenderDueInfo(tender);
-      const colors = {
-        overdue: ['#FFEBEE', '#B71C1C'],
-        today: ['#FFF3E0', '#E65100'],
-        soon: ['#FFFDE7', '#F57F17'],
-        closed: ['#E8F5E9', '#2E7D32'],
-        open: ['#E3F2FD', '#006994'],
-        nodate: ['#ECEFF1', '#37474F']
+      const palette = {
+        green: ['#E8F5E9', '#2E7D32'],
+        blue: ['#E3F2FD', '#1565C0'],
+        orange: ['#FFF3E0', '#E65100'],
+        red: ['#FFEBEE', '#B71C1C'],
+        grey: ['#ECEFF1', '#546E7A']
       };
-      const color = colors[info.state] || colors.open;
-      return `<span style="display:inline-flex;padding:2px 8px;border-radius:12px;background:${color[0]};color:${color[1]};font-size:10px;font-weight:800">${escapeHtml(info.label)}</span>`;
+      const color = palette[info.band] || palette.grey;
+      const label = info.state === 'closed' ? 'Closed' : info.label;
+      return `<span style="display:inline-flex;padding:2px 8px;border-radius:12px;background:${color[0]};color:${color[1]};font-size:10px;font-weight:800;white-space:nowrap">${escapeHtml(label)}</span>`;
     }
 
     function tenderMoney(value) {
@@ -3637,6 +3707,39 @@
         console.warn('Tender collection is unavailable; the rest of CRM will continue:', tenderLoadError);
         showToast('Tender data could not be loaded: ' + tenderLoadError.message, 'error');
       }
+    }
+
+    // Per-column filters for the tender table (kept in memory; text = contains, Status = exact).
+    let tenderFilters = {};
+    const TENDER_FILTER_COLS = [
+      { key: 'tender', label: 'Issued By / Tender', text: t => [t.issuedBy, t.tenderNo, t.contactName, t.dealCode].join(' ') },
+      { key: 'cost', label: 'Estimated Cost', text: t => String(t.estimatedCost || '') + ' ' + tenderMoney(t.estimatedCost) },
+      { key: 'emd', label: 'EMD', text: t => (t.emdRequired || 'No') + ' ' + (t.emdRequired === 'Yes' ? t.emdAmount : '') },
+      { key: 'due', label: 'Due Date', text: t => dateKey(t.dueDate) + ' ' + formatDate(t.dueDate) },
+      { key: 'status', label: 'Status', select: true, text: t => t.status || 'Open' },
+      { key: 'owner', label: 'Owner', text: t => tenderOwnerLabel(t) },
+      { key: 'remarks', label: 'Notes', text: t => t.remarks || '' }
+    ];
+    function tenderOwnerLabel(t) {
+      const username = resolveTenderOwner(t);
+      const user = wikiUsers.find(u => u.username.toLowerCase() === username);
+      return user ? user.fullName : (t.owner || '');
+    }
+    function tenderMatchesFilters(t) {
+      return TENDER_FILTER_COLS.every(col => {
+        const f = String(tenderFilters[col.key] || '').trim().toLowerCase();
+        if (!f) return true;
+        const value = String(col.text(t) || '').toLowerCase();
+        return col.select ? value === f : value.includes(f);
+      });
+    }
+    function setTenderFilter(key, value) {
+      tenderFilters[key] = value;
+      renderTenderTableBody();
+    }
+    function clearTenderFilters() {
+      tenderFilters = {};
+      renderTenders();
     }
 
     async function renderTenders() {
@@ -3674,17 +3777,45 @@
         container.innerHTML = '<div class="empty"><div class="empty-icon"><i class="ti ti-file-description"></i></div><p>No tenders added yet.</p></div>';
         return;
       }
-      const rows = tenders.map(t => `<tr style="border-bottom:.5px solid var(--bd);${tenderDueInfo(t).state === 'overdue' ? 'background:#FFEBEE' : ''}">
-        <td style="padding:10px;font-weight:800">${escapeHtml(t.issuedBy || '')}<div style="font-size:10px;color:var(--t2);font-weight:500">${escapeHtml(t.tenderNo || '')}</div></td>
+      container.innerHTML = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1080px"><thead>
+        <tr style="background:var(--bg)">${TENDER_FILTER_COLS.map(c => `<th style="text-align:left;padding:10px 10px 4px">${c.label}</th>`).join('')}<th style="text-align:left;padding:10px 10px 4px">Actions</th></tr>
+        <tr style="background:var(--bg)">${TENDER_FILTER_COLS.map(col => {
+          const val = escapeHtml(tenderFilters[col.key] || '');
+          if (col.select) {
+            const opts = ['Open','Under Preparation','Submitted','Won','Lost','Cancelled'];
+            return `<th style="padding:0 10px 8px"><select onchange="setTenderFilter('${col.key}', this.value)" style="width:100%;font-size:11px;padding:4px"><option value="">All</option>${opts.map(o => `<option value="${o}" ${String(tenderFilters[col.key] || '') === o ? 'selected' : ''}>${o}</option>`).join('')}</select></th>`;
+          }
+          return `<th style="padding:0 10px 8px"><input type="search" value="${val}" placeholder="Search..." oninput="setTenderFilter('${col.key}', this.value)" style="width:100%;min-width:80px;font-size:11px;padding:4px 6px"></th>`;
+        }).join('')}<th style="padding:0 10px 8px"><button class="btn sm" onclick="clearTenderFilters()" title="Clear all column filters"><i class="ti ti-filter-off"></i> Clear</button></th></tr>
+        </thead><tbody id="tenderTbody"></tbody></table></div><div id="tenderFilterCount" style="font-size:11px;color:var(--t2);padding:6px 10px"></div>`;
+      renderTenderTableBody();
+    }
+
+    function tenderRowHtml(t) {
+      const deal = t.dealId ? dealData[t.dealId] : null;
+      const dealLine = t.dealCode ? `<div style="font-size:10px;color:var(--t2);margin-top:3px"><i class="ti ti-link"></i> ${escapeHtml(t.dealCode)}${deal ? '' : ' (deal not visible)'}</div>` : '<div style="font-size:10px;color:#E65100;margin-top:3px">Not linked to a deal yet</div>';
+      const contactLine = t.contactName ? `<div style="font-size:10px;color:var(--t2)">${escapeHtml(t.contactName)}${t.contactPhone ? ' · ' + escapeHtml(t.contactPhone) : ''}</div>` : '';
+      const extended = t.dueDateExtensions && t.dueDateExtensions.length ? `<div style="font-size:10px;color:var(--t2)" title="${escapeHtml(t.dueDateExtensions.map(x => (x.from || '') + ' → ' + (x.to || '') + (x.reason ? ' (' + x.reason + ')' : '')).join('\n'))}">Extended ${t.dueDateExtensions.length}×</div>` : '';
+      return `<tr style="border-bottom:.5px solid var(--bd);${tenderDueInfo(t).state === 'overdue' ? 'background:#FFEBEE' : ''}">
+        <td style="padding:10px;font-weight:800">${escapeHtml(t.issuedBy || '')}<div style="font-size:10px;color:var(--t2);font-weight:500">${escapeHtml(t.tenderNo || '')}</div>${contactLine}</td>
         <td style="padding:10px">${tenderMoney(t.estimatedCost)}</td>
         <td style="padding:10px">${escapeHtml(t.emdRequired || 'No')}${t.emdRequired === 'Yes' ? `<div style="font-size:10px;color:var(--t2)">${tenderMoney(t.emdAmount)}</div>` : ''}</td>
-        <td style="padding:10px">${formatDate(t.dueDate)}</td>
-        <td style="padding:10px">${escapeHtml(t.status || 'Open')}<div style="margin-top:4px">${tenderStatusBadge(t)}</div></td>
-        <td style="padding:10px">${escapeHtml(t.owner || '') || '—'}</td>
+        <td style="padding:10px">${formatDate(t.dueDate)}${extended}</td>
+        <td style="padding:10px">${escapeHtml(t.status || 'Open')}<div style="margin-top:4px">${tenderStatusBadge(t)}</div>${dealLine}</td>
+        <td style="padding:10px">${escapeHtml(tenderOwnerLabel(t)) || '—'}</td>
         <td style="padding:10px;max-width:260px;font-size:11px;color:var(--t2)">${escapeHtml(t.remarks || '') || '—'}</td>
-        <td style="padding:8px;white-space:nowrap"><button class="btn sm" onclick="editTender('${t.id}')"><i class="ti ti-edit"></i> Edit</button> <button class="btn sm danger" onclick="deleteTender('${t.id}')"><i class="ti ti-trash"></i></button></td>
-      </tr>`).join('');
-      container.innerHTML = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1080px"><thead><tr style="background:var(--bg)"><th style="text-align:left;padding:10px">Issued By / Tender</th><th style="text-align:left;padding:10px">Estimated Cost</th><th style="text-align:left;padding:10px">EMD</th><th style="text-align:left;padding:10px">Due Date</th><th style="text-align:left;padding:10px">Status</th><th style="text-align:left;padding:10px">Owner</th><th style="text-align:left;padding:10px">Remarks</th><th style="text-align:left;padding:10px">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        <td style="padding:8px;white-space:nowrap"><button class="btn sm" onclick="editTender('${t.id}')"><i class="ti ti-edit"></i> Edit</button> ${tenderIsOpen(t) || t.status === 'Submitted' ? `<button class="btn sm" onclick="openTenderExtend('${t.id}')" title="Extend submission date"><i class="ti ti-calendar-plus"></i> Extend</button> ` : ''}<button class="btn sm danger" onclick="deleteTender('${t.id}')"><i class="ti ti-trash"></i></button></td>
+      </tr>`;
+    }
+
+    function renderTenderTableBody() {
+      const body = document.getElementById('tenderTbody');
+      if (!body) return;
+      const all = Object.values(tenderData).sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
+      const shown = all.filter(tenderMatchesFilters);
+      body.innerHTML = shown.length ? shown.map(tenderRowHtml).join('') : `<tr><td colspan="8" style="padding:20px;text-align:center;color:var(--t2)">No tenders match the filters.</td></tr>`;
+      const count = document.getElementById('tenderFilterCount');
+      if (count) count.textContent = `Showing ${shown.length} of ${all.length} tender(s)`;
     }
 
     function editTender(id) {
@@ -3699,7 +3830,10 @@
       document.getElementById('tenderEmdRequired').value = tender.emdRequired || 'No';
       document.getElementById('tenderEmdAmount').value = tender.emdAmount || '';
       document.getElementById('tenderStatus').value = tender.status || 'Open';
-      document.getElementById('tenderOwner').value = tender.owner || '';
+      populateTenderOwners(resolveTenderOwner(tender));
+      document.getElementById('tenderContactName').value = tender.contactName || '';
+      document.getElementById('tenderContactEmail').value = tender.contactEmail || '';
+      document.getElementById('tenderContactPhone').value = tender.contactPhone || '';
       document.getElementById('tenderRemarks').value = tender.remarks || '';
       document.getElementById('tenderFormTitle').textContent = 'Edit Tender';
       toggleTenderEmdAmount();
@@ -3716,8 +3850,17 @@
       const dueDate = document.getElementById('tenderDueDate').value;
       const emdRequired = document.getElementById('tenderEmdRequired').value;
       const emdAmount = emdRequired === 'Yes' ? Number(document.getElementById('tenderEmdAmount').value || 0) : 0;
+      const ownerUsername = document.getElementById('tenderOwner').value;
+      const contactName = document.getElementById('tenderContactName').value.trim();
+      const contactEmail = document.getElementById('tenderContactEmail').value.trim();
+      const contactPhone = document.getElementById('tenderContactPhone').value.trim();
       if (!tenderNo || !(estimatedCost >= 0) || !issuedBy || !dueDate) return showToast('Tender no., estimated cost, issued by and due date are required', 'error');
       if (emdRequired === 'Yes' && !(emdAmount > 0)) return showToast('EMD amount is required when EMD is Yes', 'error');
+      if (!ownerUsername) return showToast('Please select the Submission Owner', 'error');
+      if (!contactName) return showToast('Contact name is required', 'error');
+      if (contactEmail && !isValidEmail(contactEmail)) return showToast('Please enter a valid contact email', 'error');
+      if (contactPhone && !/^\d+$/.test(contactPhone)) return showToast('Contact phone should contain digits only', 'error');
+      const ownerUser = wikiUsers.find(u => u.username.toLowerCase() === ownerUsername.toLowerCase());
       const record = {
         tenderNo,
         estimatedCost,
@@ -3726,42 +3869,253 @@
         emdRequired,
         emdAmount,
         status: document.getElementById('tenderStatus').value || 'Open',
-        owner: document.getElementById('tenderOwner').value.trim(),
+        owner: ownerUser ? ownerUser.fullName : ownerUsername,
+        ownerUsername: ownerUsername.toLowerCase(),
+        contactName,
+        contactEmail,
+        contactPhone,
         remarks: document.getElementById('tenderRemarks').value.trim(),
         permittedUsernames: TENDER_USERS,
         updatedAt: new Date(),
         updatedBy: currentUser
       };
       try {
+        let id = editId;
         if (editId) {
+          const before = tenderData[editId] || {};
+          if (dateKey(before.dueDate) && dateKey(before.dueDate) !== dueDate) {
+            record.dueDateExtensions = [...(before.dueDateExtensions || []), { from: dateKey(before.dueDate), to: dueDate, by: currentUser, at: new Date().toISOString(), reason: 'Edited in tender form' }];
+          }
           await db.collection(CRM_TENDERS).doc(editId).update(record);
-          tenderData[editId] = { ...(tenderData[editId] || {}), id: editId, ...record };
+          tenderData[editId] = { ...before, id: editId, ...record };
         } else {
           record.createdAt = new Date();
           record.createdBy = currentUser;
           const ref = await db.collection(CRM_TENDERS).add(record);
+          id = ref.id;
           tenderData[ref.id] = { id: ref.id, ...record };
         }
+        const syncResult = await syncTenderToDeal(id);
         await ensureTenderDueNotifications();
         closeTenderForm();
         renderTenders();
+        renderDeals();
+        renderCustomers();
         renderDashboard();
-        showToast('Tender saved', 'success');
+        showToast(syncResult.ok ? 'Tender saved and synced to Deals' : 'Tender saved, but Deal sync failed: ' + syncResult.error, syncResult.ok ? 'success' : 'error');
       } catch (err) {
         console.error('Tender save error:', err);
         showToast('Tender save failed: ' + err.message, 'error');
       }
     }
 
+    // ── Tender ⇄ Deal ⇄ Contact sync ─────────────────────────────────────────
+    // Tender Management is the master. Each tender owns one deal (TND series).
+    function generateTenderDealCode(seed = '') {
+      const cleanSeed = String(seed || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const randomPart = Math.random().toString(36).slice(2, 8).toUpperCase();
+      const suffix = (cleanSeed || randomPart).slice(0, 6).padEnd(6, randomPart);
+      return `TND${new Date().getFullYear().toString().slice(-2)}${suffix}`;
+    }
+
+    // Finds (or creates) the contact for the tender's issuing company.
+    async function ensureTenderContact(tender) {
+      const companyKey = companyNameKey(tender.issuedBy);
+      const sameCompany = Object.values(customerData).filter(c => companyNameKey(c.name) === companyKey);
+      const nameKey = String(tender.contactName || '').trim().toLowerCase();
+      const emailKey = String(tender.contactEmail || '').trim().toLowerCase();
+      let match = null;
+      if (nameKey || emailKey) {
+        match = sameCompany.find(c => (nameKey && String(c.contact || '').trim().toLowerCase() === nameKey)
+          || (emailKey && String(c.email || '').trim().toLowerCase() === emailKey));
+      }
+      if (match) {
+        const patch = {};
+        if (!match.email && tender.contactEmail) patch.email = tender.contactEmail;
+        if (!match.phone && tender.contactPhone) patch.phone = tender.contactPhone;
+        if (Object.keys(patch).length) {
+          patch.updatedAt = new Date();
+          await db.collection(CRM_CUSTOMERS).doc(match.id).update(patch);
+          customerData[match.id] = { ...match, ...patch };
+        }
+        return customerData[match.id];
+      }
+      if (!nameKey && sameCompany.length) return sameCompany[0];   // legacy tender without contact: attach to the company's first contact
+      const ref = db.collection(CRM_CUSTOMERS).doc();
+      const base = sameCompany[0] || {};
+      const record = {
+        name: tender.issuedBy,
+        contact: tender.contactName || 'Tender contact',
+        email: tender.contactEmail || '',
+        phone: tender.contactPhone || '',
+        industry: base.industry || '',
+        isKeyAccount: base.isKeyAccount === true,
+        notes: 'Added from Tender Management',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+      await ref.set(record);
+      customerData[ref.id] = { id: ref.id, ...record };
+      return customerData[ref.id];
+    }
+
+    // Creates or updates the deal behind a tender. Safe to run repeatedly.
+    async function syncTenderToDeal(tenderId) {
+      try {
+        const tender = tenderData[tenderId];
+        if (!tender) return { ok: false, error: 'tender not found' };
+        const ownerUsername = resolveTenderOwner(tender);
+        if (!ownerUsername) return { ok: false, error: 'Submission Owner is not a CRM user - edit the tender and pick the owner' };
+        const customer = await ensureTenderContact(tender);
+        const status = tender.status || 'Open';
+        let stage = TENDER_STATUS_TO_DEAL_STAGE[status] || 'Tender Submission';
+        const today = dateKey(new Date());
+
+        let dealId = tender.dealId || '';
+        let existing = dealId ? dealData[dealId] : null;
+        if (dealId && !existing) {
+          const snap = await db.collection(CRM_DEALS).doc(dealId).get();
+          if (snap.exists) existing = { id: snap.id, ...snap.data() };
+        }
+        // Once the deal owner has taken a won deal past Order, never pull it back.
+        if (existing && status === 'Won' && SALES_ORDERING_STAGES.includes(existing.stage)) stage = existing.stage;
+
+        const mirrored = {
+          title: 'Tender No. ' + (tender.tenderNo || ''),
+          customerId: customer.id,
+          customerCompanyName: tender.issuedBy,
+          value: Number(tender.estimatedCost || 0),
+          stage,
+          closeDate: dateKey(tender.dueDate) || '',
+          notes: tender.remarks || '',
+          username: ownerUsername,
+          sourceTenderId: tenderId,
+          updatedAt: new Date()
+        };
+        if (stage === 'Lost') {
+          mirrored.lossReason = 'Other';
+          mirrored.customLossReason = status === 'Cancelled' ? 'Tender cancelled' : 'Tender lost';
+        }
+        const enteringOrder = stage === 'Order' && !(existing && SALES_ORDERING_STAGES.includes(existing.stage));
+        if (enteringOrder && !(existing && existing.orderDate)) mirrored.orderDate = today;
+
+        let savedId;
+        let dealObj;
+        if (existing) {
+          savedId = existing.id || dealId;
+          await db.collection(CRM_DEALS).doc(savedId).update(mirrored);
+          dealObj = { ...existing, ...mirrored, id: savedId };
+        } else {
+          const ref = db.collection(CRM_DEALS).doc();
+          savedId = ref.id;
+          dealObj = {
+            ...mirrored,
+            dealCode: generateTenderDealCode(ref.id),
+            grossMarginAmount: null,   // mapping sheet: keep blank
+            grossMarginPercent: null,
+            probability: null,         // mapping sheet: keep blank
+            createdAt: new Date()
+          };
+          await ref.set(dealObj);
+        }
+        dealData[savedId] = { ...dealObj, id: savedId };
+        if (enteringOrder) {
+          try { await createPmoKickoffTask(savedId, dealObj, tender.issuedBy); } catch (e) { console.warn('PMO kickoff skipped:', e); }
+        }
+        const tenderPatch = { dealId: savedId, dealCode: dealObj.dealCode, customerId: customer.id };
+        if (tender.dealId !== savedId || tender.dealCode !== dealObj.dealCode || tender.customerId !== customer.id) {
+          await db.collection(CRM_TENDERS).doc(tenderId).update(tenderPatch);
+        }
+        tenderData[tenderId] = { ...tender, ...tenderPatch };
+        return { ok: true, dealId: savedId };
+      } catch (err) {
+        console.error('Tender → Deal sync error:', err);
+        return { ok: false, error: err.message };
+      }
+    }
+
+    // One-time helper for tenders that existed before this feature.
+    async function syncAllTendersToDeals() {
+      if (!canViewTenderManagement()) return showToast('Tender access is restricted', 'error');
+      const tenders = Object.values(tenderData);
+      if (!tenders.length) return showToast('No tenders to sync', 'info');
+      if (!window.confirm(`Create / update linked Deals and Contacts for all ${tenders.length} tender(s)?`)) return;
+      let ok = 0; const failed = [];
+      for (const t of tenders) {
+        const result = await syncTenderToDeal(t.id);
+        if (result.ok) ok++; else failed.push(`${t.tenderNo || t.id}: ${result.error}`);
+      }
+      renderTenders(); renderDeals(); renderCustomers(); renderDashboard();
+      if (failed.length) {
+        window.alert(`Synced ${ok} of ${tenders.length}.\n\nNeeds attention (open the tender, pick the Submission Owner and Contact, then save):\n` + failed.join('\n'));
+      } else {
+        showToast(`All ${ok} tender(s) synced to Deals`, 'success');
+      }
+    }
+
+    // ── Extend the submission date ───────────────────────────────────────────
+    function openTenderExtend(id) {
+      const tender = tenderData[id];
+      if (!tender) return;
+      document.getElementById('tenderExtendId').value = id;
+      document.getElementById('tenderExtendSummary').innerHTML = `<strong>${escapeHtml(tender.issuedBy || '')}</strong> · Tender ${escapeHtml(tender.tenderNo || '')}<br>Current due date: <strong>${formatDate(tender.dueDate)}</strong>`;
+      document.getElementById('tenderExtendDate').value = dateKey(tender.dueDate) || '';
+      document.getElementById('tenderExtendReason').value = '';
+      openModal('tenderExtendModal');
+    }
+
+    async function confirmTenderExtend() {
+      const id = document.getElementById('tenderExtendId').value;
+      const tender = tenderData[id];
+      const newDate = document.getElementById('tenderExtendDate').value;
+      const reason = document.getElementById('tenderExtendReason').value.trim();
+      if (!tender || !newDate) return showToast('Please choose the new due date', 'error');
+      const oldDate = dateKey(tender.dueDate);
+      if (newDate === oldDate) return showToast('New date is the same as the current due date', 'error');
+      try {
+        const extensions = [...(tender.dueDateExtensions || []), { from: oldDate, to: newDate, by: currentUser, at: new Date().toISOString(), reason }];
+        const patch = { dueDate: newDate, dueDateExtensions: extensions, updatedAt: new Date(), updatedBy: currentUser };
+        await db.collection(CRM_TENDERS).doc(id).update(patch);
+        tenderData[id] = { ...tender, ...patch };
+        const syncResult = await syncTenderToDeal(id);
+        await ensureTenderDueNotifications();
+        closeModal('tenderExtendModal');
+        renderTenders(); renderDeals(); renderDashboard();
+        showToast(syncResult.ok ? 'Due date extended; badge and linked Deal updated' : 'Date extended, but Deal sync failed: ' + syncResult.error, syncResult.ok ? 'success' : 'error');
+      } catch (err) {
+        showToast('Could not extend date: ' + err.message, 'error');
+      }
+    }
+
     async function deleteTender(id) {
       if (!canViewTenderManagement()) return showToast('Tender access is restricted', 'error');
       const tender = tenderData[id];
-      if (!tender || !window.confirm(`Delete tender ${tender.tenderNo || id}?`)) return;
+      if (!tender) return;
+      const linkedDeal = tender.dealId ? dealData[tender.dealId] : null;
+      const canRemoveDeal = !!linkedDeal && canDeleteDeal();
+      const message = linkedDeal
+        ? (canRemoveDeal
+          ? `Delete tender ${tender.tenderNo || id}?\n\nIts linked deal (${linkedDeal.dealCode || linkedDeal.title}) will also be deleted. Linked activities are kept.`
+          : `Delete tender ${tender.tenderNo || id}?\n\nThe linked deal (${linkedDeal.dealCode || linkedDeal.title}) stays in Deals as a normal deal, because only Updesh can delete deals.`)
+        : `Delete tender ${tender.tenderNo || id}?`;
+      if (!window.confirm(message)) return;
       try {
+        if (linkedDeal) {
+          if (canRemoveDeal) {
+            const acts = await db.collection(CRM_ACTIVITIES).where('dealId', '==', linkedDeal.id).get();
+            const batch = db.batch();
+            acts.docs.forEach(a => batch.update(a.ref, { dealId: null, deletedDealTitle: linkedDeal.title || '', dealDeletedAt: new Date(), dealDeletedBy: currentUser }));
+            batch.delete(db.collection(CRM_DEALS).doc(linkedDeal.id));
+            await batch.commit();
+            delete dealData[linkedDeal.id];
+          } else {
+            await db.collection(CRM_DEALS).doc(linkedDeal.id).update({ sourceTenderId: firebase.firestore.FieldValue.delete(), updatedAt: new Date() });
+            dealData[linkedDeal.id] = { ...linkedDeal, sourceTenderId: '' };
+          }
+        }
         await db.collection(CRM_TENDERS).doc(id).delete();
         delete tenderData[id];
-        renderTenders();
-        renderDashboard();
+        renderTenders(); renderDeals(); renderDashboard();
         showToast('Tender deleted', 'success');
       } catch (err) {
         console.error('Tender delete error:', err);
@@ -3839,6 +4193,7 @@
       populateDealCompanyDropdown('');
       populateDealOwnerSelect(currentUser);
       document.getElementById('dealEditId').value = '';
+      applyDealTenderLock(null);
       document.getElementById('dealModalTitle').textContent = 'Add Deal';
       document.getElementById('dealSaveButton').textContent = 'Save Deal';
       document.getElementById('dealTitle').value = '';
@@ -3865,6 +4220,17 @@
       openModal('addDealModal');
     }
 
+    // Deals that mirror a tender: Tender Management owns these fields.
+    const TENDER_LOCKED_DEAL_FIELDS = ['dealTitle','dealCompany','dealCompanySearch','dealCustomer','dealValue','dealStage','dealCloseDate','dealNotes','dealOwner'];
+    function applyDealTenderLock(deal) {
+      const locked = !!(deal && deal.sourceTenderId);
+      TENDER_LOCKED_DEAL_FIELDS.forEach(fid => { const el = document.getElementById(fid); if (el) el.disabled = locked; });
+      const banner = document.getElementById('dealTenderLockBanner');
+      if (!banner) return;
+      banner.style.display = locked ? 'block' : 'none';
+      banner.innerHTML = locked ? '<i class="ti ti-lock"></i> This deal is synced from <strong>Tender Management</strong>. Title, customer, value, stage, close date, notes and owner change there. You can still edit gross margin, probability, partners, PO and dates below.' : '';
+    }
+
     function openEditDealModal(id) {
       const deal = dealData[id];
       if (!deal || !canAdministerDeal(deal)) {
@@ -3887,7 +4253,7 @@
       document.getElementById('dealStage').value = deal.stage || 'Lead';
       document.getElementById('dealOrderDate').value = deal.orderDate || '';
       document.getElementById('dealBillingDate').value = deal.billingDate || '';
-      document.getElementById('dealProbability').value = deal.probability ?? 0;
+      document.getElementById('dealProbability').value = deal.probability ?? '';
       document.getElementById('dealCloseDate').value = deal.closeDate || '';
       document.getElementById('dealNotes').value = deal.notes || '';
       document.getElementById('dealLossReason').value = deal.lossReason || '';
@@ -3899,6 +4265,7 @@
       populateDealPartnersSelect(deal);
       toggleDealStageDateFields(deal.stage || 'Lead');
       updateDealGrossMarginPercent();
+      applyDealTenderLock(deal);
       openModal('addDealModal');
     }
 
